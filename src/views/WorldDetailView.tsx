@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { World } from '../types';
 import { useApp } from '../context/AppContext';
 import { XPBar } from '../components/XPBar';
@@ -25,15 +25,22 @@ export const WorldDetailView: React.FC<WorldDetailViewProps> = ({
   const progress = getWorldProgress(world.id);
   const biomeCfg = BIOME_CONFIGS[world.biome] || BIOME_CONFIGS.diamond_cavern;
 
-  const [hasCelebrated, setHasCelebrated] = useState<boolean>(false);
+  const prevClearedRef = useRef<{ worldId: string; isCleared: boolean }>({
+    worldId: world.id,
+    isCleared: progress.isCleared,
+  });
 
-  // Kích hoạt ăn mừng Level-up khi đạt 100%
+  // Chỉ kích hoạt ăn mừng khi thế giới chuyển từ chưa hoàn thành -> hoàn thành 100%
   useEffect(() => {
-    if (progress.isCleared && !hasCelebrated) {
-      setHasCelebrated(true);
+    if (prevClearedRef.current.worldId !== world.id) {
+      prevClearedRef.current = { worldId: world.id, isCleared: progress.isCleared };
+      return;
+    }
+    if (!prevClearedRef.current.isCleared && progress.isCleared) {
       onTriggerWinState();
     }
-  }, [progress.isCleared, hasCelebrated, onTriggerWinState]);
+    prevClearedRef.current.isCleared = progress.isCleared;
+  }, [world.id, progress.isCleared, onTriggerWinState]);
 
   // Tasks trong thế giới này
   const worldTasks = tasks.filter((t) => t.worldId === world.id);

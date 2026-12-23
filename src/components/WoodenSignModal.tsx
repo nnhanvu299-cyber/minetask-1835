@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Task, UserId } from '../types';
+import { Task, TaskActivityEntry, TaskSubtask, UserId } from '../types';
 import { useApp } from '../context/AppContext';
 import { BLOCK_CONFIGS, PixelOreTexture, PixelCrackOverlay, PixelDropItem } from '../utils/pixelBlocks';
 import { PixelAvatar } from '../utils/pixelAvatars';
@@ -19,6 +19,10 @@ import {
   Minus,
   Check,
   Trash2,
+  ListChecks,
+  History,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 interface WoodenSignModalProps {
@@ -59,6 +63,10 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
   const [requiredHits, setRequiredHits] = useState<number>(3);
   const [currentHits, setCurrentHits] = useState<number>(0);
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<UserId[]>([]);
+  const [subtasks, setSubtasks] = useState<TaskSubtask[]>([]);
+  const [newSubtaskText, setNewSubtaskText] = useState('');
+  const [activityLog, setActivityLog] = useState<TaskActivityEntry[]>([]);
+  const [showActivityLog, setShowActivityLog] = useState(false);
 
   useEffect(() => {
     if (task) {
@@ -75,11 +83,105 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
         ? task.assigneeIds
         : (task.assigneeId ? [task.assigneeId] : []);
       setSelectedAssigneeIds(assigned);
+      setSubtasks(Array.isArray(task.subtasks) ? task.subtasks : []);
+      setNewSubtaskText('');
+      setActivityLog(Array.isArray(task.activityLog) ? task.activityLog : []);
       setShowMemberPicker(false);
     }
   }, [task?.id]);
 
   if (!isOpen || !task) return null;
+
+  const createActivityEntry = (action: string): TaskActivityEntry => ({
+    id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    userId: currentUser?.id || 'system',
+    userName: currentUser?.name || 'Thợ Mỏ 1835',
+    action,
+    timestamp: Date.now(),
+  });
+
+  const handleAddSubtask = () => {
+    const clean = newSubtaskText.trim();
+    if (!clean) return;
+    const item: TaskSubtask = {
+      id: `sub_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: clean,
+      done: false,
+    };
+    const nextSubtasks = [...subtasks, item];
+    const nextReq = Math.max(1, nextSubtasks.length);
+    const nextLog = [createActivityEntry(`Thêm đầu việc: "${clean}"`), ...activityLog].slice(0, 30);
+    setSubtasks(nextSubtasks);
+    setRequiredHits(nextReq);
+    setNewSubtaskText('');
+    setActivityLog(nextLog);
+    updateTask(task.id, {
+      subtasks: nextSubtasks,
+      requiredHits: nextReq,
+      activityLog: nextLog,
+    });
+  };
+
+  const handleToggleSubtask = (subId: string) => {
+    const target = subtasks.find((s) => s.id === subId);
+    if (!target) return;
+    const nextDone = !target.done;
+    const nextSubtasks = subtasks.map((s) =>
+      s.id === subId
+        ? {
+            ...s,
+            done: nextDone,
+            doneBy: nextDone ? currentUser?.id : undefined,
+            doneAt: nextDone ? Date.now() : undefined,
+          }
+        : s
+    );
+    const doneCount = nextSubtasks.filter((s) => s.done).length;
+    const nextReq = Math.max(1, nextSubtasks.length);
+    const nextLog = [
+      createActivityEntry(`${nextDone ? 'Hoàn thành' : 'Mở lại'} đầu việc: "${target.title}"`),
+      ...activityLog,
+    ].slice(0, 30);
+
+    setSubtasks(nextSubtasks);
+    setRequiredHits(nextReq);
+    setCurrentHits(doneCount);
+    setActivityLog(nextLog);
+
+    updateTask(task.id, {
+      subtasks: nextSubtasks,
+      requiredHits: nextReq,
+      currentHits: doneCount,
+      activityLog: nextLog,
+    });
+
+    if (doneCount >= nextReq && task.status !== 'done') {
+      completeTaskStation(task.id, noteText);
+    } else if (doneCount < nextReq) {
+      setTaskMiningProgress(task.id, doneCount, nextReq);
+    }
+  };
+
+  const handleDeleteSubtask = (subId: string) => {
+    const target = subtasks.find((s) => s.id === subId);
+    const nextSubtasks = subtasks.filter((s) => s.id !== subId);
+    const nextReq = nextSubtasks.length > 0 ? nextSubtasks.length : Math.max(1, requiredHits);
+    const nextCur = nextSubtasks.length > 0 ? nextSubtasks.filter((s) => s.done).length : Math.min(currentHits, nextReq);
+    const nextLog = target
+      ? [createActivityEntry(`Xóa đầu việc: "${target.title}"`), ...activityLog].slice(0, 30)
+      : activityLog;
+
+    setSubtasks(nextSubtasks);
+    setRequiredHits(nextReq);
+    setCurrentHits(nextCur);
+    setActivityLog(nextLog);
+    updateTask(task.id, {
+      subtasks: nextSubtasks,
+      requiredHits: nextReq,
+      currentHits: nextCur,
+      activityLog: nextLog,
+    });
+  };
 
   const cfg = BLOCK_CONFIGS[task.blockType] || BLOCK_CONFIGS.diamond;
   const isDone = task.status === 'done' || currentHits >= requiredHits;
@@ -133,6 +235,7 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
 
   // Save changes
   const handleSaveOnly = () => {
+    const nextLog = [createActivityEntry('Lưu cập nhật Bảng Gỗ'), ...activityLog].slice(0, 30);
     updateTask(task.id, {
       startDate: startDate || undefined,
       deadline: deadline || undefined,
@@ -140,6 +243,8 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
       currentHits,
       assigneeIds: selectedAssigneeIds,
       assigneeId: selectedAssigneeIds[0] || task.assigneeId,
+      subtasks,
+      activityLog: nextLog,
     });
     updateTaskProgressNote(task.id, noteText);
     onClose();
@@ -147,6 +252,8 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
 
   // Complete instantly 100%
   const handleCompleteMining = () => {
+    const nextSubtasks = subtasks.map((s) => ({ ...s, done: true, doneBy: s.doneBy || currentUser?.id, doneAt: s.doneAt || Date.now() }));
+    const nextLog = [createActivityEntry('Hoàn thành trạm 100%'), ...activityLog].slice(0, 30);
     setCurrentHits(requiredHits);
     updateTask(task.id, {
       startDate: startDate || undefined,
@@ -155,6 +262,8 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
       currentHits: requiredHits,
       assigneeIds: selectedAssigneeIds,
       assigneeId: selectedAssigneeIds[0] || task.assigneeId,
+      subtasks: nextSubtasks,
+      activityLog: nextLog,
     });
     completeTaskStation(task.id, noteText);
     onClose();
@@ -467,6 +576,80 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
           </div>
 
           {/* ==================== 3. WOODEN SIGN PROGRESS NOTE ==================== */}
+          {/* ==================== 2.5. SUBTASKS CHECKLIST (GẮN VỚI NHÁT CUỐC) ==================== */}
+          <div className="bg-[#FFFDF7] border-2 border-[#2D1A11] p-3 shadow-inner space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#2D1A11]">
+                <ListChecks size={14} className="text-[#16a34a]" />
+                <span>
+                  CHECKLIST ĐẦU VIỆC CON ({subtasks.filter((s) => s.done).length}/{subtasks.length})
+                </span>
+              </div>
+              <span className="text-[10px] text-[#836251] font-medium">
+                Tick xong = +1 nhát cuốc
+              </span>
+            </div>
+
+            {subtasks.length > 0 && (
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                {subtasks.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 border text-xs transition-colors ${
+                      sub.done
+                        ? 'bg-[#dcfce7]/70 border-[#16a34a]/50 text-[#15803d]'
+                        : 'bg-[#FAF2DC]/60 border-[#2D1A11]/25 text-[#2D1A11]'
+                    }`}
+                  >
+                    <label className="flex items-center gap-2 flex-1 min-w-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sub.done}
+                        onChange={() => handleToggleSubtask(sub.id)}
+                        className="w-3.5 h-3.5 accent-[#16a34a] cursor-pointer shrink-0"
+                      />
+                      <span className={`truncate font-medium ${sub.done ? 'line-through opacity-80' : ''}`}>
+                        {sub.title}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSubtask(sub.id)}
+                      className="text-[#836251] hover:text-[#ED1B24] p-0.5 cursor-pointer shrink-0"
+                      title="Xóa đầu việc này"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newSubtaskText}
+                onChange={(e) => setNewSubtaskText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddSubtask();
+                  }
+                }}
+                placeholder="Thêm đầu việc con (VD: Thiết kế wireframe)..."
+                className="flex-1 min-w-0 text-xs px-2.5 py-1.5 bg-white border-2 border-[#2D1A11]/50 focus:border-[#F37022] focus:outline-hidden"
+              />
+              <button
+                type="button"
+                onClick={handleAddSubtask}
+                disabled={!newSubtaskText.trim()}
+                className="mc-btn mc-btn-emerald text-[11px] px-2.5 py-1.5 font-bold text-white shrink-0 disabled:opacity-40 cursor-pointer"
+              >
+                + THÊM
+              </button>
+            </div>
+          </div>
+
           <div className="mc-wooden-sign">
             <div className="flex items-center justify-between mb-2">
               <label className="text-xs font-bold text-[#2D1A11] flex items-center gap-1.5">
@@ -565,6 +748,41 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
               </div>
             )}
           </div>
+
+          {/* ==================== 4. ACTIVITY LOG (LỊCH SỬ HOẠT ĐỘNG) ==================== */}
+          <div className="bg-[#FFFDF7] border-2 border-[#2D1A11]/40 p-2.5">
+            <button
+              type="button"
+              onClick={() => setShowActivityLog((v) => !v)}
+              className="w-full flex items-center justify-between text-xs font-bold text-[#52372A] cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <History size={13} className="text-[#0072CE]" />
+                <span>LỊCH SỬ HOẠT ĐỘNG ({activityLog.length})</span>
+              </span>
+              {showActivityLog ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+
+            {showActivityLog && (
+              <div className="mt-2 pt-2 border-t border-[#E5D6B6] space-y-1.5 max-h-36 overflow-y-auto">
+                {activityLog.length === 0 ? (
+                  <p className="text-[11px] text-[#836251] italic">Chưa có lịch sử hoạt động nào.</p>
+                ) : (
+                  activityLog.map((entry) => (
+                    <div key={entry.id} className="flex items-start justify-between gap-2 text-[11px] text-[#2D1A11]">
+                      <div className="min-w-0">
+                        <strong className="text-[#F37022]">{entry.userName}</strong>{' '}
+                        <span>{entry.action}</span>
+                      </div>
+                      <span className="text-[10px] text-[#836251] shrink-0 font-mono">
+                        {new Date(entry.timestamp).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
 
@@ -582,10 +800,10 @@ export const WoodenSignModal: React.FC<WoodenSignModalProps> = ({
             <button
               type="button"
               onClick={handleDeleteTask}
-              className="mc-btn bg-[#991b1b] hover:bg-[#7f1d1d] text-white text-xs px-2.5 py-2 font-bold cursor-pointer border border-[#2D1A11] flex items-center gap-1 shadow-xs active:scale-95"
+              className="mc-btn bg-[#991b1b] hover:bg-[#7f1d1d] text-white text-xs px-2.5 py-2 font-bold cursor-pointer border border-[#2D1A11] flex items-center gap-1 shadow-xs active:scale-95 whitespace-nowrap shrink-0"
               title="Xóa nhiệm vụ này khi tạo sai thứ tự bước"
             >
-              <Trash2 size={13} />
+              <Trash2 size={13} className="shrink-0" />
               <span>XÓA TRẠM NÀY</span>
             </button>
           </div>

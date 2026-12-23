@@ -146,64 +146,16 @@ function apiBackendPlugin() {
                   store.users = Array.from(userMap.values());
                 }
               }
-              if (Array.isArray(payload.worlds) && payload.worlds.length > 0) {
+              if (Array.isArray(payload.worlds)) {
                 store.worlds = payload.worlds;
               }
-              if (Array.isArray(payload.tasks) && payload.tasks.length > 0) {
+              if (Array.isArray(payload.tasks)) {
                 store.tasks = payload.tasks;
               }
               writeStore(store);
               const onlineMembers = getCleanOnlinePresences();
               res.setHeader('Content-Type', 'application/json');
               return res.end(JSON.stringify({ success: true, store, onlineMembers }));
-            } catch (err: any) {
-              res.statusCode = 500;
-              return res.end(JSON.stringify({ success: false, error: err?.message }));
-            }
-          });
-          return;
-        }
-
-        if (req.url === '/api/register' && req.method === 'POST') {
-          let body = '';
-          req.on('data', (chunk: any) => { body += chunk; });
-          req.on('end', () => {
-            try {
-              const payload = JSON.parse(body);
-              const store = readStore();
-              const trimmedEmail = (payload.email || '').trim().toLowerCase();
-              const trimmedName = (payload.name || '').trim();
-
-              const existing = store.users.find((u: any) => 
-                (u.email && u.email.toLowerCase() === trimmedEmail) || 
-                (u.name && u.name.toLowerCase() === trimmedName.toLowerCase())
-              );
-
-              if (existing) {
-                res.setHeader('Content-Type', 'application/json');
-                return res.end(JSON.stringify({ success: false, message: 'Tên hoặc Email này đã được sử dụng.' }));
-              }
-
-              const newUser = {
-                id: `user_${Date.now()}`,
-                name: trimmedName,
-                email: trimmedEmail,
-                password: payload.password,
-                role: 'Thành viên Co-op 1835',
-                title: 'Thợ Mỏ Co-op',
-                level: 1,
-                avatarKey: payload.avatarKey || 'sniffer',
-                favoriteBiome: 'Rừng Hoa Anh Đào',
-                tasksMined: 0,
-                totalXp: 0,
-                primaryColor: '#F37022',
-              };
-
-              store.users.push(newUser);
-              writeStore(store);
-
-              res.setHeader('Content-Type', 'application/json');
-              return res.end(JSON.stringify({ success: true, user: newUser }));
             } catch (err: any) {
               res.statusCode = 500;
               return res.end(JSON.stringify({ success: false, error: err?.message }));
@@ -269,6 +221,19 @@ export default defineConfig({
     __APP_BUILD_NOTE__: JSON.stringify(versionData.note)
   },
   plugins: [react(), tailwindcss(), apiBackendPlugin(), versionPlugin()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('firebase')) return 'firebase-vendor';
+            if (id.includes('lucide-react')) return 'lucide-vendor';
+            if (id.includes('react-dom') || id.includes('react/')) return 'react-vendor';
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 3000,
     host: true,

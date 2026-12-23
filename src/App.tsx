@@ -283,30 +283,6 @@ const MainContent: React.FC = () => {
     return () => window.removeEventListener('1835_NAVIGATE_TO_TASK', handleNavToTask);
   }, [setActiveWorldId]);
 
-  // Minecraft Shortcut: Press 'T' to open Team Chat
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const activeTag = document.activeElement?.tagName?.toLowerCase();
-      const isInput =
-        activeTag === 'input' ||
-        activeTag === 'textarea' ||
-        (document.activeElement as HTMLElement)?.isContentEditable;
-      if (isInput) return;
-
-      if ((e.key === 't' || e.key === 'T') && !isChatOpen) {
-        e.preventDefault();
-        soundEngine.playClick();
-        setIsChatOpen(true);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isChatOpen, setIsChatOpen]);
-
-
-
   // Modals state
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isOnlineModalOpen, setIsOnlineModalOpen] = useState(false);
@@ -318,10 +294,88 @@ const MainContent: React.FC = () => {
   const [isTimelineOpen, setIsTimelineOpen] = useState(false);
   const [timelineWorldId, setTimelineWorldId] = useState<string | null>(null);
 
-  const handleOpenTimeline = (worldId?: string | null) => {
+  const handleOpenTimeline = useCallback((worldId?: string | null) => {
     setTimelineWorldId(worldId || null);
     setIsTimelineOpen(true);
-  };
+  }, []);
+
+  // Global Keyboard Shortcuts: Esc (close active modal), T (Chat), L (Timeline), N (New World/Task)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !currentUser) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (confirmDeleteState?.isOpen) { closeConfirmDelete(); return; }
+        if (isChatOpen) { setIsChatOpen(false); return; }
+        if (isCreateTaskOpen) { setIsCreateTaskOpen(false); return; }
+        if (isCreateWorldOpen) { setIsCreateWorldOpen(false); return; }
+        if (isTimelineOpen) { setIsTimelineOpen(false); setTimelineWorldId(null); return; }
+        if (isArcadeOpen) { setIsArcadeOpen(false); return; }
+        if (isProfileOpen) { setIsProfileOpen(false); return; }
+        if (isOnlineModalOpen) { setIsOnlineModalOpen(false); return; }
+        if (isNotificationsOpen) { setIsNotificationsOpen(false); return; }
+        if (isWinStateOpen) { setIsWinStateOpen(false); return; }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const activeTag = document.activeElement?.tagName?.toLowerCase();
+      const isInput =
+        activeTag === 'input' ||
+        activeTag === 'textarea' ||
+        activeTag === 'select' ||
+        (document.activeElement as HTMLElement)?.isContentEditable;
+      if (isInput) return;
+
+      const anyModalOpen =
+        isChatOpen ||
+        isProfileOpen ||
+        isOnlineModalOpen ||
+        isCreateWorldOpen ||
+        isCreateTaskOpen ||
+        isWinStateOpen ||
+        isArcadeOpen ||
+        isNotificationsOpen ||
+        isTimelineOpen ||
+        confirmDeleteState?.isOpen;
+
+      if ((e.key === 't' || e.key === 'T') && !anyModalOpen) {
+        e.preventDefault();
+        soundEngine.playClick();
+        setIsChatOpen(true);
+      } else if ((e.key === 'l' || e.key === 'L') && !anyModalOpen) {
+        e.preventDefault();
+        soundEngine.playClick();
+        handleOpenTimeline(activeWorld ? activeWorld.id : null);
+      } else if ((e.key === 'n' || e.key === 'N') && !anyModalOpen) {
+        e.preventDefault();
+        soundEngine.playClick();
+        if (activeWorld) {
+          setIsCreateTaskOpen(true);
+        } else {
+          setIsCreateWorldOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    currentUser,
+    activeWorld,
+    isChatOpen,
+    isProfileOpen,
+    isOnlineModalOpen,
+    isCreateWorldOpen,
+    isCreateTaskOpen,
+    isWinStateOpen,
+    isArcadeOpen,
+    isNotificationsOpen,
+    isTimelineOpen,
+    confirmDeleteState?.isOpen,
+    closeConfirmDelete,
+    setIsChatOpen,
+    handleOpenTimeline,
+  ]);
 
   // If not logged in, ALWAYS display login screen directly!
   if (!currentUser) {
@@ -430,7 +484,7 @@ const MainContent: React.FC = () => {
         )}
 
         {/* Main App Body */}
-        <main className="flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-5 md:p-6 pb-28 sm:pb-24 md:pb-6">
+        <main className="flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-5 md:p-6 pb-28 sm:pb-24 md:pb-24">
           {activeWorld ? (
             <WorldDetailView
               world={activeWorld}
@@ -560,20 +614,16 @@ const MainContent: React.FC = () => {
             soundEngine.playClick();
             setIsChatOpen(!isChatOpen);
           }}
-          className="mc-btn flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1aa64e] to-[#13803c] text-white border-3 border-[#2D1A11] shadow-[4px_4px_0px_#2D1A11] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer font-bold text-xs hover:brightness-110"
+          className="relative mc-btn flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-[#1aa64e] to-[#13803c] text-white border-3 border-[#2D1A11] shadow-[4px_4px_0px_#2D1A11] active:translate-x-0.5 active:translate-y-0.5 transition-all cursor-pointer font-bold text-xs hover:brightness-110"
           title="Mở Kênh Trò Chuyện Đội 1835 (Phím tắt: T)"
         >
-          <div className="relative flex items-center justify-center">
-            <MessageSquare size={18} className="text-white drop-shadow" />
-            {unreadChatCount > 0 && (
-              <span className="absolute -top-2.5 -right-2.5 bg-[#ED1B24] text-white text-[9px] font-bold px-1.5 py-0.2 rounded-full border border-[#2D1A11]">
-                {unreadChatCount}
-              </span>
-            )}
-          </div>
-          <span className="tracking-wide uppercase font-bold">
-            CHAT ĐỘI {unreadChatCount > 0 ? `(${unreadChatCount})` : ''}
-          </span>
+          <MessageSquare size={18} className="text-white drop-shadow shrink-0" />
+          <span className="tracking-wide uppercase font-bold">CHAT ĐỘI</span>
+          {unreadChatCount > 0 && (
+            <span className="absolute -top-2.5 -right-2.5 bg-[#ED1B24] text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full border-2 border-[#2D1A11] leading-none shadow-xs">
+              {unreadChatCount > 99 ? '99+' : unreadChatCount}
+            </span>
+          )}
         </button>
       </div>
 

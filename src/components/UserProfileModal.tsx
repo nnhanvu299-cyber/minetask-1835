@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { AVATAR_OPTIONS, PixelAvatar } from '../utils/pixelAvatars';
 import { XPBar } from './XPBar';
-import { Users, LogOut, X, Trash2, AlertTriangle, CheckCircle, Mail, Lock, User, Search, Sparkles, Share2, Copy, Check, Download, Upload, Link2, Cloud, RefreshCw, Shield } from 'lucide-react';
+import { Users, LogOut, X, Trash2, AlertTriangle, CheckCircle, Mail, Lock, User, Search, Sparkles, Share2, Copy, Check, Download, Upload, Link2, Cloud, RefreshCw, Shield, Trophy } from 'lucide-react';
 import { soundEngine } from '../utils/audio';
 import { UserProfile } from '../types';
 import { matchesUserSearch, removeDiacritics } from '../utils/textUtils';
+import { computeLeaderboard, computeUserBadges } from '../utils/gameLogic';
 
 interface UserProfileModalProps {
   isOpen: boolean;
@@ -29,7 +30,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     onlineMembers,
     syncNow,
   } = useApp();
-  const [activeTab, setActiveTab] = useState<'profile' | 'team'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'team' | 'leaderboard'>('profile');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [avatarCategoryFilter, setAvatarCategoryFilter] = useState<'all' | 'zodiac' | 'minecraft'>('zodiac');
@@ -41,19 +42,22 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [importCodeInput, setImportCodeInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const deleteConfirmRef = useRef<HTMLDivElement>(null);
 
-  // Tự động đồng bộ liên tục ngầm không cần người dùng phải bấm nút nào:
+  // Đồng bộ 1 lần khi mở modal hoặc chuyển sang tab Đội ngũ (onSnapshot đã cập nhật realtime)
   useEffect(() => {
-    // 1. Tải mới ngay lập tức khi vừa mở modal hoặc chuyển tab
+    if (!isOpen) return;
     syncNow();
+  }, [isOpen, activeTab, syncNow]);
 
-    // 2. Định kỳ tự động quét ngầm mỗi 2.5s để cập nhật thành viên mới tức thì
-    const interval = setInterval(() => {
-      syncNow();
-    }, 2500);
-
-    return () => clearInterval(interval);
-  }, [activeTab, syncNow]);
+  // Cuộn hộp xác nhận xóa tài khoản vào khung nhìn khi người dùng bấm "Xóa Tài Khoản"
+  useEffect(() => {
+    if (confirmDelete) {
+      requestAnimationFrame(() => {
+        deleteConfirmRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    }
+  }, [confirmDelete]);
 
   if (!isOpen || !currentUser) return null;
 
@@ -61,9 +65,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const minedTasks = userTasks.filter((t) => t.status === 'done');
   const pendingTasks = userTasks.filter((t) => t.status !== 'done');
 
-  const nextLevelXp = (currentUser.level + 1) * 250;
-  const currentLevelBaseXp = currentUser.level * 250;
-  const progressInLevel = Math.max(0, currentUser.totalXp - currentLevelBaseXp);
+  const xpPerLevel = 300;
+  const computedLevel = Math.max(1, Math.floor((currentUser.totalXp || 0) / xpPerLevel) + 1);
+  const currentLevelBaseXp = (computedLevel - 1) * xpPerLevel;
+  const nextLevelXp = computedLevel * xpPerLevel;
+  const progressInLevel = Math.max(0, (currentUser.totalXp || 0) - currentLevelBaseXp);
   const levelXpSpan = nextLevelXp - currentLevelBaseXp;
   const levelPercentage = Math.min(100, Math.max(0, Math.round((progressInLevel / levelXpSpan) * 100)));
 
@@ -170,14 +176,26 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('team')}
-            className={`flex-1 py-1.5 px-3 text-xs font-bold flex items-center justify-center gap-1.5 border-2 transition-all cursor-pointer ${
+            className={`flex-1 py-1.5 px-2.5 text-xs font-bold flex items-center justify-center gap-1 border-2 transition-all cursor-pointer ${
               activeTab === 'team'
                 ? 'mc-btn-1835 shadow-xs'
                 : 'bg-[#FFFDF7] border-[#2D1A11] text-[#52372A] hover:bg-[#FAF2DC]'
             }`}
           >
             <Users size={13} />
-            <span>ĐỘI NGŨ 1835 ({users.length} NGƯỜI)</span>
+            <span>ĐỘI NGŨ ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('leaderboard')}
+            className={`flex-1 py-1.5 px-2.5 text-xs font-bold flex items-center justify-center gap-1 border-2 transition-all cursor-pointer ${
+              activeTab === 'leaderboard'
+                ? 'mc-btn-1835 shadow-xs'
+                : 'bg-[#FFFDF7] border-[#2D1A11] text-[#52372A] hover:bg-[#FAF2DC]'
+            }`}
+          >
+            <Trophy size={13} />
+            <span>XẾP HẠNG</span>
           </button>
         </div>
 
@@ -328,7 +346,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
             {/* Delete Account Confirmation Section */}
             {confirmDelete && (
-              <div className="mb-4 p-3 bg-red-50 border-2 border-red-500 rounded text-xs text-red-800 space-y-2.5 animate-fadeIn">
+              <div ref={deleteConfirmRef} className="mb-4 p-3 bg-red-50 border-2 border-red-500 rounded text-xs text-red-800 space-y-2.5 animate-fadeIn">
                 <div className="flex items-center gap-2 font-bold text-red-600">
                   <AlertTriangle size={16} />
                   <span>Xác nhận xóa tài khoản vĩnh viễn?</span>
@@ -568,6 +586,91 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             )}
           </div>
         )}
+
+        {/* ================= TAB 3: LEADERBOARD & ACHIEVEMENTS ================= */}
+        {activeTab === 'leaderboard' && (() => {
+          const myBadges = computeUserBadges(currentUser, tasks);
+          const leaderboard = computeLeaderboard(users, tasks);
+          const unlockedCount = myBadges.filter((b) => b.unlocked).length;
+
+          return (
+            <div className="space-y-4 animate-fadeIn">
+              {/* Achievements / Badges */}
+              <div className="p-3.5 bg-[#FAF2DC] border-2 border-[#2D1A11] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold text-[#2D1A11] flex items-center gap-1.5">
+                    <span>🏅</span>
+                    <span>HUY HIỆU THÀNH TÍCH CỦA BẠN ({unlockedCount}/{myBadges.length})</span>
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {myBadges.map((badge) => (
+                    <div
+                      key={badge.id}
+                      className={`p-2 border-2 flex items-start gap-2 transition-all ${
+                        badge.unlocked
+                          ? 'bg-[#FFFDF7] border-[#F37022] shadow-[2px_2px_0px_#2D1A11]'
+                          : 'bg-[#EFE4CA]/70 border-[#2D1A11]/25 opacity-65 grayscale'
+                      }`}
+                    >
+                      <span className="text-xl leading-none shrink-0 mt-0.5">{badge.icon}</span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#2D1A11] flex items-center gap-1">
+                          <span className="truncate">{badge.name}</span>
+                          {badge.unlocked && <span className="text-[10px] text-[#16a34a] shrink-0">✓</span>}
+                        </div>
+                        <p className="text-[10px] text-[#52372A] leading-snug">{badge.description}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Team Leaderboard */}
+              <div className="p-3.5 bg-[#FFFDF7] border-2 border-[#2D1A11] space-y-2.5">
+                <h3 className="text-xs font-bold text-[#2D1A11] flex items-center gap-1.5">
+                  <Trophy size={14} className="text-[#F37022]" />
+                  <span>BẢNG XẾP HẠNG THỢ MỎ 1835</span>
+                </h3>
+                <div className="space-y-1.5">
+                  {leaderboard.map((entry) => {
+                    const isSelf = entry.userId === currentUser.id;
+                    const medal =
+                      entry.rank === 1 ? '🥇' : entry.rank === 2 ? '🥈' : entry.rank === 3 ? '🥉' : `#${entry.rank}`;
+                    return (
+                      <div
+                        key={entry.userId}
+                        className={`p-2 border-2 flex items-center justify-between gap-2 ${
+                          isSelf
+                            ? 'bg-[#FAF2DC] border-[#F37022] shadow-[2px_2px_0px_#2D1A11]'
+                            : 'bg-white border-[#2D1A11]/25'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-6 text-center text-xs font-black text-[#2D1A11] shrink-0">
+                            {medal}
+                          </span>
+                          <PixelAvatar userId={entry.userId} avatarKey={entry.avatarKey} size={28} />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#2D1A11] truncate">
+                              {entry.name} {isSelf && <span className="text-[10px] text-[#F37022]">(Bạn)</span>}
+                            </div>
+                            <div className="text-[10px] text-[#836251] font-medium">
+                              Lv.{entry.level} • {entry.tasksMined} trạm • 🏅 {entry.badgesUnlocked}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-xs font-black text-[#F37022] bg-[#FAF2DC] px-2 py-0.5 border border-[#2D1A11] shrink-0">
+                          {entry.totalXp} XP
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         </div>
 

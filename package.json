@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test": "node --test tests/gameLogic.test.ts",
     "cap:sync": "cap sync",
     "cap:open-android": "cap open android",
     "cap:build-apk": "npm run build && cap sync android",

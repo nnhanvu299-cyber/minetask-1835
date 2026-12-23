@@ -1,7 +1,10 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
+import { getStorage, ref as storageRef, uploadString, getDownloadURL } from 'firebase/storage';
 import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   collection,
   doc,
   setDoc,
@@ -15,7 +18,8 @@ import {
   limit,
   Firestore,
   Unsubscribe,
-  writeBatch
+  writeBatch,
+  arrayUnion
 } from 'firebase/firestore';
 import { UserProfile, Task, World, ChatMessage } from '../types';
 
@@ -124,9 +128,18 @@ export function initFirebase(): { app: FirebaseApp | null; db: Firestore | null;
     try {
       db = initializeFirestore(app, {
         experimentalAutoDetectLongPolling: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
       });
     } catch {
-      db = getFirestore(app);
+      try {
+        db = initializeFirestore(app, {
+          experimentalAutoDetectLongPolling: true,
+        });
+      } catch {
+        db = getFirestore(app);
+      }
     }
 
     cachedApp = app;
@@ -276,19 +289,112 @@ export async function syncBatchUsersToFirestore(users: UserProfile[]): Promise<b
   }
 }
 
-// 4. Đồng bộ Tasks và Worlds lên Firestore (Tùy chọn nâng cao)
-export async function syncTasksAndWorldsToFirestore(worlds: World[], tasks: Task[]): Promise<boolean> {
+// 4. Đồng bộ Tasks và Worlds lên Firestore (Collection riêng + tương thích ngược app_state/workspace_data)
+export async function saveWorldToFirestore(world: World): Promise<boolean> {
+  const { db, isReady } = initFirebase();
+  if (!isReady || !db || !world?.id) return false;
+  try {
+    const clean = JSON.parse(JSON.stringify({ ...world, updatedAt: world.updatedAt || Date.now() }));
+    await setDoc(doc(db, 'worlds', world.id), clean, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firebase] Lỗi lưu world:', err);
+    return false;
+  }
+}
+
+export async function deleteWorldFromFirestore(worldId: string): Promise<boolean> {
+  const { db, isReady } = initFirebase();
+  if (!isReady || !db || !worldId) return false;
+  try {
+    await deleteDoc(doc(db, 'worlds', worldId));
+    return true;
+  } catch (err) {
+    console.warn('[Firebase] Lỗi xóa world:', err);
+    return false;
+  }
+}
+
+export async function saveTaskToFirestore(task: Task): Promise<boolean> {
+  const { db, isReady } = initFirebase();
+  if (!isReady || !db || !task?.id) return false;
+  try {
+    const clean = JSON.parse(JSON.stringify({ ...task, updatedAt: task.updatedAt || Date.now() }));
+    await setDoc(doc(db, 'tasks', task.id), clean, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firebase] Lỗi lưu task:', err);
+    return false;
+  }
+}
+
+export async function deleteTaskFromFirestore(taskId: string): Promise<boolean> {
+  const { db, isReady } = initFirebase();
+  if (!isReady || !db || !taskId) return false;
+  try {
+    await deleteDoc(doc(db, 'tasks', taskId));
+    return true;
+  } catch (err) {
+    console.warn('[Firebase] Lỗi xóa task:', err);
+    return false;
+  }
+}
+
+export async function syncTasksAndWorldsToFirestore(
+  worlds: World[],
+  tasks: Task[],
+  deletedWorldIds?: string[],
+  deletedTaskIds?: string[]
+): Promise<boolean> {
   const { db, isReady } = initFirebase();
   if (!isReady || !db) return false;
 
   try {
+    const now = Date.now();
+    // 1. Ghi từng document vào collection riêng `worlds` & `tasks` (tránh ghi đè khi nhiều người cùng sửa)
+    const batch = writeBatch(db);
+    let opCount = 0;
+
+    worlds.forEach((w) => {
+      if (w?.id && opCount < 450) {
+        const cleanW = JSON.parse(JSON.stringify({ ...w, updatedAt: w.updatedAt || now }));
+        batch.set(doc(db, 'worlds', w.id), cleanW, { merge: true });
+        opCount++;
+      }
+    });
+
+    tasks.forEach((t) => {
+      if (t?.id && opCount < 450) {
+        const cleanT = JSON.parse(JSON.stringify({ ...t, updatedAt: t.updatedAt || now }));
+        batch.set(doc(db, 'tasks', t.id), cleanT, { merge: true });
+        opCount++;
+      }
+    });
+
+    (deletedWorldIds || []).forEach((wid) => {
+      if (wid && opCount < 450) {
+        batch.delete(doc(db, 'worlds', wid));
+        opCount++;
+      }
+    });
+
+    (deletedTaskIds || []).forEach((tid) => {
+      if (tid && opCount < 450) {
+        batch.delete(doc(db, 'tasks', tid));
+        opCount++;
+      }
+    });
+
+    // 2. Mirror sang `app_state/workspace_data` để tương thích ngược với client/APK cũ
     const stateDoc = doc(db, 'app_state', 'workspace_data');
     const cleanPayload = JSON.parse(JSON.stringify({
       worlds,
       tasks,
-      updatedAt: Date.now(),
+      updatedAt: now,
     }));
-    await setDoc(stateDoc, cleanPayload, { merge: true });
+    batch.set(stateDoc, cleanPayload, { merge: true });
+
+    await batch.commit();
     return true;
   } catch (err) {
     console.warn('[Firebase] Lỗi sync tasks/worlds:', err);
@@ -296,28 +402,103 @@ export async function syncTasksAndWorldsToFirestore(worlds: World[], tasks: Task
   }
 }
 
-// Lắng nghe Tasks và Worlds theo thời gian thực từ Firestore
+// Lắng nghe Tasks và Worlds theo thời gian thực từ Firestore (ưu tiên collection riêng, fallback app_state)
 export function subscribeToFirebaseAppState(
-  onUpdate: (data: { worlds: World[]; tasks: Task[] }) => void
+  onUpdate: (data: { worlds?: World[]; tasks?: Task[] }) => void
 ): Unsubscribe | null {
   const { db, isReady } = initFirebase();
   if (!isReady || !db) return null;
 
   try {
+    let hasCollectionWorlds = false;
+    let hasCollectionTasks = false;
+
+    const unsubWorlds = onSnapshot(
+      collection(db, 'worlds'),
+      (snap) => {
+        if (snap.size > 0) {
+          hasCollectionWorlds = true;
+          const list: World[] = [];
+          snap.forEach((d) => {
+            const w = d.data() as World;
+            if (w && w.id) list.push(w);
+          });
+          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          onUpdate({ worlds: list });
+        } else if (hasCollectionWorlds) {
+          onUpdate({ worlds: [] });
+        }
+      },
+      () => {}
+    );
+
+    const unsubTasks = onSnapshot(
+      collection(db, 'tasks'),
+      (snap) => {
+        if (snap.size > 0) {
+          hasCollectionTasks = true;
+          const list: Task[] = [];
+          snap.forEach((d) => {
+            const t = d.data() as Task;
+            if (t && t.id) list.push(t);
+          });
+          onUpdate({ tasks: list });
+        } else if (hasCollectionTasks) {
+          onUpdate({ tasks: [] });
+        }
+      },
+      () => {}
+    );
+
     const stateDoc = doc(db, 'app_state', 'workspace_data');
-    return onSnapshot(stateDoc, (docSnap) => {
+    const unsubLegacy = onSnapshot(stateDoc, (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         if (data && Array.isArray(data.worlds) && Array.isArray(data.tasks)) {
-          onUpdate({
-            worlds: data.worlds,
-            tasks: data.tasks,
-          });
+          const payload: { worlds?: World[]; tasks?: Task[] } = {};
+          if (!hasCollectionWorlds) payload.worlds = data.worlds;
+          if (!hasCollectionTasks) payload.tasks = data.tasks;
+          if (payload.worlds !== undefined || payload.tasks !== undefined) {
+            onUpdate(payload);
+          }
         }
       }
     });
+
+    return () => {
+      unsubWorlds();
+      unsubTasks();
+      unsubLegacy();
+    };
   } catch {
     return null;
+  }
+}
+
+// Tải ảnh chat lên Firebase Storage (tự động fallback về base64 nén nếu Storage chưa bật/bị chặn)
+export async function uploadChatImageToStorage(
+  dataUrl: string,
+  userId: string
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  const { app, isReady } = initFirebase();
+  if (!isReady || !app) return dataUrl;
+
+  try {
+    const storage = getStorage(app);
+    const safeUid = (userId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '');
+    const fileName = `chat_images/${safeUid}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`;
+    const fileRef = storageRef(storage, fileName);
+
+    // Timeout 5s để không bao giờ treo luồng gửi tin nhắn nếu Storage chưa cấu hình rules
+    const uploadPromise = uploadString(fileRef, dataUrl, 'data_url').then(() => getDownloadURL(fileRef));
+    const timeoutPromise = new Promise<string>((_, reject) =>
+      setTimeout(() => reject(new Error('Storage upload timeout')), 5000)
+    );
+    return await Promise.race([uploadPromise, timeoutPromise]);
+  } catch (err) {
+    console.warn('[Firebase Storage] Fallback dùng ảnh nén base64:', err);
+    return dataUrl;
   }
 }
 
@@ -437,24 +618,15 @@ export async function markChatMessageReadInFirestore(
   userId: string
 ): Promise<boolean> {
   const { db, isReady } = initFirebase();
-  if (!isReady || !db || !messageIds || messageIds.length === 0) return false;
+  if (!isReady || !db || !messageIds || messageIds.length === 0 || !userId) return false;
 
   try {
-    const promises = messageIds.map(async (msgId) => {
-      try {
-        const msgRef = doc(db, 'chat_messages', msgId);
-        const snap = await getDoc(msgRef);
-        if (!snap.exists()) return;
-        const data = snap.data() as ChatMessage;
-        const current = Array.isArray(data.readBy) ? data.readBy : [];
-        if (!current.includes(userId)) {
-          await updateDoc(msgRef, {
-            readBy: [...current, userId],
-          });
-        }
-      } catch {}
+    const batch = writeBatch(db);
+    messageIds.forEach((msgId) => {
+      const msgRef = doc(db, 'chat_messages', msgId);
+      batch.set(msgRef, { readBy: arrayUnion(userId) }, { merge: true });
     });
-    await Promise.all(promises);
+    await batch.commit();
     return true;
   } catch (err) {
     console.warn('[Firebase] Lỗi cập nhật trạng thái đã xem:', err);

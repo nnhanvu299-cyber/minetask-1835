@@ -29,7 +29,7 @@ export async function verifyPassword(input: string, stored: string | undefined):
   const cleanInput = (input || '').trim();
 
   if (!cleanStored) {
-    return { valid: true, needsUpgrade: !!cleanInput };
+    return { valid: false, needsUpgrade: false };
   }
 
   if (cleanStored.startsWith(HASH_PREFIX)) {

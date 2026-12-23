@@ -8,7 +8,7 @@
 
 @font-face {
   font-family: 'Minecraft';
-  src: url('../fonts/minecraft-f2d-v1-42.otf') format('opentype');
+  src: url('../assets/fonts/minecraft-f2d-v1-42.otf') format('opentype');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -16,7 +16,7 @@
 
 @font-face {
   font-family: 'Minecraft F2D V1';
-  src: url('../fonts/minecraft-f2d-v1-42.otf') format('opentype');
+  src: url('../assets/fonts/minecraft-f2d-v1-42.otf') format('opentype');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -24,7 +24,7 @@
 
 @font-face {
   font-family: 'Partita 1990';
-  src: url('../fonts/minecraft-f2d-v1-42.otf') format('opentype');
+  src: url('../assets/fonts/minecraft-f2d-v1-42.otf') format('opentype');
   font-weight: normal;
   font-style: normal;
   font-display: swap;
@@ -75,7 +75,7 @@
   background-color: var(--c-ivory-bg);
   background-image:
     linear-gradient(180deg, rgba(253, 247, 231, 0.72) 0%, rgba(253, 247, 231, 0.78) 100%),
-    url('../minecraft-bg.jpg');
+    url('../assets/minecraft-bg.jpg');
   background-size: cover;
   background-position: center top;
   transform: translateZ(0);
@@ -622,7 +622,7 @@ p, span, label, input, textarea, select, .mc-font-body {
   background-color: #f7d2dc;
   background-image: 
     linear-gradient(180deg, rgba(255, 240, 246, 0.08) 0%, rgba(20, 10, 25, 0.45) 100%),
-    url('../cherry-bg.jpg');
+    url('../assets/cherry-bg.jpg');
   background-size: cover;
   background-position: center center;
   background-repeat: no-repeat;

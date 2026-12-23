@@ -63,9 +63,12 @@ export const renderWithHyperlinks = (text: string | undefined | null): React.Rea
           rel="noopener noreferrer"
           onClick={(e) => {
             e.stopPropagation();
-            if (typeof window !== 'undefined') {
+            const isNativeCapacitor =
+              typeof window !== 'undefined' &&
+              Boolean((window as any).Capacitor?.isNativePlatform?.());
+            if (isNativeCapacitor) {
+              e.preventDefault();
               try {
-                // Thử mở qua '_system' cho Capacitor / Android / iOS Webview
                 const win = window.open(href, '_system');
                 if (!win) {
                   window.open(href, '_blank', 'noopener,noreferrer');

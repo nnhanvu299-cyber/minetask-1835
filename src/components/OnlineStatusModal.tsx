@@ -185,6 +185,18 @@ export const OnlineStatusModal: React.FC<OnlineStatusModalProps> = ({ isOpen, on
                       setUpdateCheckMessage('Đang nạp bản cập nhật mới...');
                       try {
                         localStorage.setItem('minetask_1835_installed_version', String(serverVer));
+                        if ('serviceWorker' in navigator) {
+                          const regs = await navigator.serviceWorker.getRegistrations();
+                          await Promise.all(regs.map((reg) => reg.unregister()));
+                        }
+                        if ('caches' in window) {
+                          const keys = await caches.keys();
+                          await Promise.all(
+                            keys
+                              .filter((k) => k !== 'minetask-1835s-version-meta')
+                              .map((k) => caches.delete(k))
+                          );
+                        }
                       } catch {}
                       const targetUrl = new URL(window.location.href);
                       targetUrl.searchParams.set('v_sync', String(serverVer));

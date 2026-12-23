@@ -424,19 +424,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, isMandatory = fals
               {feedback.type === 'success' ? <CheckCircle size={15} className="shrink-0 mt-0.5" /> : <AlertCircle size={15} className="shrink-0 mt-0.5" />}
               <div className="flex-1 leading-snug">
                 <div>{feedback.message}</div>
-                {feedback.type === 'error' && forgotEmail && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRegEmail(forgotEmail);
-                      setTab('register');
-                      setFeedback(null);
-                    }}
-                    className="mt-1.5 text-[11px] font-bold text-[#d63384] hover:underline cursor-pointer block"
-                  >
-                    👉 Bấm vào đây để đăng ký mới ngay với "{forgotEmail}"
-                  </button>
-                )}
               </div>
             </div>
           )}

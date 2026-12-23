@@ -177,8 +177,6 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
     y: number;
   } | null>(null);
 
-  if (isOpen === false) return null;
-
   // Filter tasks based on Member, World, and Status
   const filteredTasks = useMemo(() => {
     return safeTasks.filter((t) => {
@@ -338,6 +336,12 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
   const countTotal = relevantTasks.length;
   const countCompleted = relevantTasks.filter((t) => t?.status === 'done').length;
 
+  const liveSelectedTask = selectedTaskForModal
+    ? safeTasks.find((t) => t && t.id === selectedTaskForModal.id) || selectedTaskForModal
+    : null;
+
+  if (isOpen === false) return null;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-1 sm:p-4 bg-black/80 backdrop-blur-sm animate-fadeIn"
@@ -362,7 +366,7 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
                 </h2>
                 <span className="text-[9px] sm:text-[10px] bg-[#F37022] text-white font-bold px-1.5 py-0.5 border border-[#2D1A11] whitespace-nowrap truncate max-w-[140px] sm:max-w-none">
                   {viewMode === 'month'
-                    ? `T${activeMonthNum}/2026 (W1-5)`
+                    ? `T${activeMonthNum}/${activeYearNum} (W1-5)`
                     : `TUẦN ${selectedWeekNum} (T${activeMonthNum})`}
                 </span>
               </div>
@@ -833,10 +837,18 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
                             }`}
                             title={`Bấm vào để xem chi tiết ${wk.label} (${wk.dateRangeText})`}
                           >
-                            <span className="text-[11px] font-black text-white leading-none">
+                            <span
+                              className={`text-[11px] font-black leading-none ${
+                                wk.isCurrentWeek || hasTasks ? 'text-white' : 'text-[#2D1A11]'
+                              }`}
+                            >
                               {wk.weekTasks.length}
                             </span>
-                            <span className="text-[8px] font-bold text-white/90 leading-none mt-0.5">
+                            <span
+                              className={`text-[8px] font-bold leading-none mt-0.5 ${
+                                wk.isCurrentWeek || hasTasks ? 'text-white/90' : 'text-[#52372A]'
+                              }`}
+                            >
                               task
                             </span>
 
@@ -1297,7 +1309,7 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
                         </span>
                         <input
                           type="date"
-                          defaultValue="2026-10-20"
+                          defaultValue={realTodayDateKey}
                           onChange={(e) => {
                             if (e.target.value) {
                               updateTask(t.id, { deadline: e.target.value });
@@ -1401,11 +1413,11 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({
       )}
 
       {/* ==================== WOODEN SIGN MODAL ==================== */}
-      {selectedTaskForModal && (
+      {liveSelectedTask && (
         <WoodenSignModal
-          task={selectedTaskForModal}
-          isOpen={!!selectedTaskForModal}
-          stationNumber={(selectedTaskForModal.orderIndex ?? 0) + 1}
+          task={liveSelectedTask}
+          isOpen={!!liveSelectedTask}
+          stationNumber={(liveSelectedTask.orderIndex ?? 0) + 1}
           onClose={() => setSelectedTaskForModal(null)}
         />
       )}

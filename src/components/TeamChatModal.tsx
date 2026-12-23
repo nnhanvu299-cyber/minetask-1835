@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, memo, useImperativeHandle, forwardRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, memo, useImperativeHandle, forwardRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { PixelAvatar } from '../utils/pixelAvatars';
 import { soundEngine } from '../utils/audio';
@@ -285,12 +285,58 @@ const ChatMessageItem = memo<ChatMessageItemProps>(
               </div>
             )}
 
-            {/* Message Text: Ép ngắt từ ở mọi vị trí & tự động nhận diện liên kết clickable */}
-            {msg.text && (
-              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] max-w-full min-w-0">
-                {renderWithHyperlinks(msg.text)}
-              </div>
-            )}
+            {/* Message Text: Ép ngắt từ ở mọi vị trí, tô nổi bật @mention & tự động nhận diện liên kết clickable */}
+            {msg.text && (() => {
+              const hasSelfMention =
+                currentUser?.name &&
+                msg.text.toLowerCase().includes(`@${currentUser.name.toLowerCase()}`);
+              const mentionRegex = /(@[^\s@.,!?;:()[\]]+(?:\s[^\s@.,!?;:()[\]]+)?)/g;
+              const userNamesLower = new Set(users.map((u) => u.name.toLowerCase()));
+              const hasKnownMention = users.some((u) =>
+                msg.text.toLowerCase().includes(`@${u.name.toLowerCase()}`)
+              );
+
+              if (!hasKnownMention) {
+                return (
+                  <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] max-w-full min-w-0">
+                    {renderWithHyperlinks(msg.text)}
+                  </div>
+                );
+              }
+
+              const parts = msg.text.split(mentionRegex);
+              return (
+                <div
+                  className={`whitespace-pre-wrap break-words [overflow-wrap:anywhere] [word-break:break-word] max-w-full min-w-0 ${
+                    hasSelfMention ? 'ring-1 ring-[#F37022]/50 bg-[#F37022]/10 rounded px-1 py-0.5' : ''
+                  }`}
+                >
+                  {parts.map((part, idx) => {
+                    if (part.startsWith('@')) {
+                      const rawName = part.slice(1).toLowerCase();
+                      const matched = userNamesLower.has(rawName) || users.some((u) => rawName.startsWith(u.name.toLowerCase()));
+                      if (matched) {
+                        const isSelfTag =
+                          currentUser?.name && rawName.startsWith(currentUser.name.toLowerCase());
+                        return (
+                          <span
+                            key={idx}
+                            className={`inline-block font-bold px-1 rounded mx-0.5 ${
+                              isSelfTag
+                                ? 'bg-[#ED1B24] text-white'
+                                : 'bg-[#F37022]/20 text-[#b45309]'
+                            }`}
+                          >
+                            {part}
+                          </span>
+                        );
+                      }
+                    }
+                    return <React.Fragment key={idx}>{renderWithHyperlinks(part)}</React.Fragment>;
+                  })}
+                </div>
+              );
+            })()}
 
             {/* Reactions display (Pill dưới tin nhắn) */}
             {msg.reactions && Object.keys(msg.reactions).length > 0 && (
@@ -508,13 +554,14 @@ interface ChatInputAreaProps {
     replyTo?: ChatReplyInfo | null
   ) => Promise<void>;
   tasks: Task[];
+  users: UserProfile[];
   replyingTo: ChatReplyInfo | null;
   onCancelReply: () => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }
 
 const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(
-  ({ onSendMessage, tasks, replyingTo, onCancelReply, inputRef }, ref) => {
+  ({ onSendMessage, tasks, users, replyingTo, onCancelReply, inputRef }, ref) => {
     const [inputText, setInputText] = useState('');
     const [attachedImage, setAttachedImage] = useState<string | null>(null);
     const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -522,6 +569,25 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(
     const [showTaskPicker, setShowTaskPicker] = useState(false);
     const [isCompressing, setIsCompressing] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+
+    // Gợi ý tag @tên thành viên khi gõ '@'
+    const mentionMatch = inputText.match(/(?:^|\s)@([^\s@]*)$/);
+    const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+    const mentionSuggestions = useMemo(() => {
+      if (mentionQuery === null) return [];
+      return users
+        .filter((u) => u && u.name && u.name.toLowerCase().includes(mentionQuery))
+        .slice(0, 6);
+    }, [users, mentionQuery]);
+
+    const handleSelectMention = (member: UserProfile) => {
+      const replaced = inputText.replace(/(?:^|\s)@([^\s@]*)$/, (m) => {
+        const leadingSpace = m.startsWith(' ') ? ' ' : '';
+        return `${leadingSpace}@${member.name} `;
+      });
+      setInputText(replaced);
+      inputRef.current?.focus();
+    };
 
     const handleProcessFile = async (file: File) => {
       if (!file || !file.type.startsWith('image/')) return;
@@ -730,6 +796,24 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(
           </div>
         )}
 
+        {/* @Mention Autocomplete Popup */}
+        {mentionSuggestions.length > 0 && (
+          <div className="bg-[#FFFDF7] border-t-2 border-[#2D1A11] px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap animate-fadeIn">
+            <span className="text-[10px] font-bold text-[#F37022] shrink-0">Tag @:</span>
+            {mentionSuggestions.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                onClick={() => handleSelectMention(member)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#FAF2DC] hover:bg-[#F37022] hover:text-white border border-[#2D1A11] text-[11px] font-bold cursor-pointer transition-colors"
+              >
+                <PixelAvatar userId={member.id} avatarKey={member.avatarKey} size={16} showBorder={false} />
+                <span>{member.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Main Input Container with Anti-Autofill Protection (Div instead of Form to prevent Android Autofill toolbar) */}
         <div
           data-form-type="other"
@@ -807,12 +891,16 @@ const ChatInputArea = forwardRef<ChatInputAreaHandle, ChatInputAreaProps>(
             value={inputText}
             onChange={(e) => setInputText(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Tab' && mentionSuggestions.length > 0) {
+                e.preventDefault();
+                handleSelectMention(mentionSuggestions[0]);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
               }
             }}
-            onPaste={handlePaste}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="sentences"
@@ -881,6 +969,13 @@ export const TeamChatModal: React.FC<TeamChatModalProps> = ({
 
   const [viewingImageUrl, setViewingImageUrl] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<ChatReplyInfo | null>(null);
+  const [chatFilter, setChatFilter] = useState<'all' | 'chat' | 'system'>('all');
+
+  const filteredChatMessages = useMemo(() => {
+    if (chatFilter === 'all') return chatMessages;
+    if (chatFilter === 'system') return chatMessages.filter((m) => m.type === 'system' || m.senderId === 'system_1835');
+    return chatMessages.filter((m) => m.type !== 'system' && m.senderId !== 'system_1835');
+  }, [chatMessages, chatFilter]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -901,12 +996,10 @@ export const TeamChatModal: React.FC<TeamChatModalProps> = ({
     }
   }, [isOpen, chatMessages.length, markChatAsRead]);
 
-  // Làm mới tin nhắn định kỳ
+  // Làm mới tin nhắn 1 lần khi mở modal (onSnapshot đã lắng nghe realtime)
   useEffect(() => {
     if (!isOpen) return;
     refreshChatMessages();
-    const interval = setInterval(refreshChatMessages, 2000);
-    return () => clearInterval(interval);
   }, [isOpen, refreshChatMessages]);
 
   // Focus input khi mở modal
@@ -1135,16 +1228,44 @@ export const TeamChatModal: React.FC<TeamChatModalProps> = ({
             </div>
           </div>
 
+          {/* Chat Filter Bar */}
+          <div className="bg-[#EFE4CA] px-3 py-1.5 border-b-2 border-[#2D1A11]/30 flex items-center gap-1.5 shrink-0">
+            {([
+              { key: 'all', label: `Tất cả (${chatMessages.length})` },
+              { key: 'chat', label: 'Trò chuyện' },
+              { key: 'system', label: 'Hệ thống' },
+            ] as const).map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setChatFilter(item.key)}
+                className={`px-2 py-0.5 text-[10px] font-bold border border-[#2D1A11] cursor-pointer transition-colors ${
+                  chatFilter === item.key
+                    ? 'bg-[#2D1A11] text-[#FAF2DC]'
+                    : 'bg-[#FFFDF7] text-[#52372A] hover:bg-[#FAF2DC]'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
           {/* Message List */}
           <div className="flex-1 p-2.5 sm:p-3 overflow-y-auto overflow-x-hidden space-y-3 bg-[#FDF7E7] w-full max-w-full min-w-0 touch-pan-y">
-            {chatMessages.length === 0 ? (
+            {filteredChatMessages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[#836251]">
                 <MessageSquare size={36} className="text-[#836251]/40 mb-2" />
-                <p className="font-bold text-xs">Chưa có tin nhắn nào trong kênh</p>
+                <p className="font-bold text-xs">
+                  {chatFilter === 'all'
+                    ? 'Chưa có tin nhắn nào trong kênh'
+                    : chatFilter === 'system'
+                    ? 'Chưa có thông báo hệ thống nào'
+                    : 'Chưa có tin trò chuyện nào'}
+                </p>
                 <p className="text-[11px] mt-1">Hãy gửi tin nhắn đầu tiên hoặc dán ảnh chào đồng đội!</p>
               </div>
             ) : (
-              chatMessages.map((msg) => {
+              filteredChatMessages.map((msg) => {
                 const isMe = currentUser ? msg.senderId === currentUser.id : false;
                 return (
                   <ChatMessageItem
@@ -1173,6 +1294,7 @@ export const TeamChatModal: React.FC<TeamChatModalProps> = ({
             ref={inputAreaRef}
             onSendMessage={handleSend}
             tasks={tasks}
+            users={users}
             replyingTo={replyingTo}
             onCancelReply={() => setReplyingTo(null)}
             inputRef={inputRef}

@@ -12,6 +12,8 @@ import {
   Pickaxe,
   Sparkles,
   ArrowRight,
+  ArrowUp,
+  ArrowDown,
   Plus,
 } from 'lucide-react';
 
@@ -26,7 +28,7 @@ export const ZiczacTimelineMap: React.FC<ZiczacTimelineMapProps> = ({
   tasks,
   onOpenCreateTask,
 }) => {
-  const { users, currentUser, isStationUnlocked, isStationCompleted } = useApp();
+  const { users, currentUser, isStationUnlocked, isStationCompleted, reorderTaskStation } = useApp();
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedStationIndex, setSelectedStationIndex] = useState<number>(1);
@@ -239,8 +241,38 @@ export const ZiczacTimelineMap: React.FC<ZiczacTimelineMapProps> = ({
               </span>
             </div>
 
-            {/* Status indicator */}
-            <div>
+            {/* Status indicator + Reorder arrows */}
+            <div className="flex items-center gap-1.5">
+              {sortedTasks.length > 1 && (
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    disabled={actualIndex === 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      reorderTaskStation(task.id, 'up');
+                    }}
+                    className="w-5 h-5 flex items-center justify-center bg-[#FAF2DC] border border-[#2D1A11]/60 hover:bg-[#F37022] hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    title="Đẩy trạm lên trước"
+                    aria-label={`Đẩy Trạm #${actualIndex + 1} lên trước`}
+                  >
+                    <ArrowUp size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actualIndex === sortedTasks.length - 1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      reorderTaskStation(task.id, 'down');
+                    }}
+                    className="w-5 h-5 flex items-center justify-center bg-[#FAF2DC] border border-[#2D1A11]/60 hover:bg-[#F37022] hover:text-white disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                    title="Đẩy trạm xuống sau"
+                    aria-label={`Đẩy Trạm #${actualIndex + 1} xuống sau`}
+                  >
+                    <ArrowDown size={11} />
+                  </button>
+                </div>
+              )}
               {isCompleted ? (
                 <span className="text-[11px] font-bold text-[#16a34a] flex items-center gap-0.5">
                   <CheckCircle2 size={13} /> Đã đào
@@ -384,8 +416,8 @@ export const ZiczacTimelineMap: React.FC<ZiczacTimelineMapProps> = ({
                 className="w-full mc-btn mc-btn-1835 text-xs py-2 font-bold tracking-wider cursor-pointer flex items-center justify-center gap-1.5 shadow-[2px_2px_0px_#2D1A11] active:translate-y-0.5"
                 title="Mở bảng chi tiết nhiệm vụ và tiến độ đào"
               >
-                <Pickaxe size={14} className="stroke-[2.5]" />
-                <span>⛏️ ĐÀO & XEM CHI TIẾT</span>
+                <Pickaxe size={14} className="stroke-[2.5] shrink-0" />
+                <span className="whitespace-nowrap">ĐÀO & XEM CHI TIẾT</span>
               </button>
             ) : (
               <button

@@ -28,8 +28,15 @@ import {
   setOfflineInFirestore,
   subscribeToPresenceInFirestore,
   fetchPresenceFromFirestore,
+  uploadChatImageToStorage,
   UserPresence,
 } from '../services/firebase';
+import {
+  calculateLevelFromXp,
+  isStationUnlockedPure,
+  reorderWorldTasksPure,
+  filterDeletedEntities,
+} from '../utils/gameLogic';
 
 import { DEFAULT_USERS, INITIAL_WORLDS, INITIAL_TASKS } from '../data/initialData';
 import { ConfirmDeleteState } from '../components/ConfirmDeleteModal';
@@ -93,6 +100,7 @@ interface AppContextValue {
   createTask: (data: Omit<Task, 'id' | 'createdAt' | 'status' | 'orderIndex' | 'miningUpdatesCount' | 'miningLogs'>) => Task;
   updateTask: (id: string, updates: Partial<Task>) => void;
   deleteTask: (id: string) => void;
+  reorderTaskStation: (taskId: string, direction: 'up' | 'down') => void;
 
   // Mining & Wooden Sign Notes
   updateTaskProgressNote: (taskId: string, note: string) => void;
@@ -451,7 +459,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return saved !== null ? saved === 'true' : true;
   });
 
-  const [networkOnline, setNetworkOnline] = useState<boolean>(true);
+  const [networkOnline, setNetworkOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const isFetchingRef = useRef(false);
   const isPushingRef = useRef(false);
 
@@ -533,6 +543,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   currentUserRef.current = currentUser;
   const isChatOpenRef = useRef<boolean>(isChatOpen);
   isChatOpenRef.current = isChatOpen;
+  const usersRef = useRef<UserProfile[]>(users);
+  usersRef.current = users;
+  const worldsRef = useRef<World[]>(worlds);
+  worldsRef.current = worlds;
+  const tasksRef = useRef<Task[]>(tasks);
+  tasksRef.current = tasks;
 
   // Lắng nghe dữ liệu người dùng và Tasks/Worlds thời gian thực từ Cloud Firestore
   useEffect(() => {
@@ -580,11 +596,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     );
 
     const unsubApp = subscribeToFirebaseAppState(({ worlds: cWorlds, tasks: cTasks }) => {
-      if (Array.isArray(cWorlds) && cWorlds.length > 0) {
-        setWorlds(cWorlds);
+      if (Array.isArray(cWorlds)) {
+        const filteredWorlds = filterDeletedEntities(cWorlds, deletedWorldIdsRef.current);
+        worldsRef.current = filteredWorlds;
+        setWorlds(filteredWorlds);
       }
-      if (Array.isArray(cTasks) && cTasks.length > 0) {
-        setTasks(cTasks);
+      if (Array.isArray(cTasks)) {
+        const filteredTasks = filterDeletedEntities(cTasks, deletedTaskIdsRef.current);
+        tasksRef.current = filteredTasks;
+        setTasks(filteredTasks);
       }
     });
 
@@ -1236,7 +1256,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       // Sync to Firebase Cloud if configured
       if (isFirebaseReady()) {
-        syncTasksAndWorldsToFirestore(worldsList || worlds, tasksList || tasks).catch(() => {});
+        syncTasksAndWorldsToFirestore(
+          worldsList || worlds,
+          tasksList || tasks,
+          Array.from(deletedWorldIdsRef.current),
+          Array.from(deletedTaskIdsRef.current)
+        ).catch(() => {});
         if (usersList && usersList.length > 0) {
           syncBatchUsersToFirestore(cleanUsers).catch(() => {});
         }
@@ -1314,17 +1339,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, [notifyIncomingChatMessage]);
 
   const fetchServerState = useCallback(async (force = false): Promise<boolean> => {
+    if (!isOnlineMode && !force) {
+      return false;
+    }
     if (isFetchingRef.current && !force) {
       return true;
     }
     isFetchingRef.current = true;
-
-    if (!isOnlineMode) {
-      setIsOnlineMode(true);
-      try {
-        localStorage.setItem(STORAGE_KEY_ONLINE_MODE, 'true');
-      } catch {}
-    }
 
     const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 
@@ -1346,9 +1367,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         } catch {}
       }
 
-      // 1. Đồng bộ và làm mới tin nhắn từ Firebase Cloud Firestore trước tiên (chính xác & không bị chặn)
+      // 1. Chỉ gọi fetchChatMessagesFromFirestore khi force sync (onSnapshot đã lắng nghe realtime)
       if (isFirebaseReady()) {
-        await refreshChatMessages();
+        if (force) {
+          await refreshChatMessages();
+        }
         setNetworkOnline(true);
         setServerConnected(true);
         setSyncStatus('synced');
@@ -1373,8 +1396,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   }, [isOnlineMode, currentUser, handleIncomingCloudSync, refreshChatMessages]);
 
-  // Tự động đồng bộ liên tục thích ứng: 3.5s khi mở app, 15s khi ẩn tab
+  const syncNow = useCallback(() => fetchServerState(true), [fetchServerState]);
+
+  // Tự động đồng bộ liên tục thích ứng: 3.5s khi mở app, 15s khi ẩn tab (tôn trọng chế độ Offline)
   useEffect(() => {
+    if (!isOnlineMode) return;
     fetchServerState();
 
     let intervalId: any;
@@ -1415,7 +1441,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       document.removeEventListener('visibilitychange', handleFocusOrVisible);
       window.removeEventListener('pointerdown', handleUserInteraction);
     };
-  }, [fetchServerState]);
+  }, [isOnlineMode, fetchServerState]);
 
   // Diacritic helper for flexible name matching (e.g. 'Quan' matches 'Quân')
   const removeDiacritics = (str: string): string => {
@@ -1497,9 +1523,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const { valid: hashValid, needsUpgrade } = await verifyPassword(cleanPass, storedPass);
     const isLegacyFallbackValid =
       !storedPass.startsWith('sha256:') &&
-      (!storedPass ||
-        storedPass.toLowerCase() === cleanPass.toLowerCase() ||
-        removeDiacritics(storedPass) === removeDiacritics(cleanPass));
+      (!!storedPass &&
+        (storedPass.toLowerCase() === cleanPass.toLowerCase() ||
+          removeDiacritics(storedPass) === removeDiacritics(cleanPass)));
 
     const isPassValid = hashValid || isLegacyFallbackValid;
 
@@ -1524,10 +1550,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCurrentUser(activeProfile);
     setActiveWorldId(null); // Direct entry into the Workspace screen (Không gian làm việc)!
     try {
-      localStorage.setItem(STORAGE_KEY_CURRENT_USER, activeProfile.id);
-      localStorage.setItem(STORAGE_KEY_CURRENT_USER_PROFILE, JSON.stringify(activeProfile));
-      localStorage.setItem(STORAGE_KEY_REMEMBER_LOGIN, 'true');
-      localStorage.setItem(STORAGE_KEY_REMEMBERED_ACCOUNT, input);
+      const rememberPref = localStorage.getItem(STORAGE_KEY_REMEMBER_LOGIN);
+      if (rememberPref !== 'false') {
+        localStorage.setItem(STORAGE_KEY_CURRENT_USER, activeProfile.id);
+        localStorage.setItem(STORAGE_KEY_CURRENT_USER_PROFILE, JSON.stringify(activeProfile));
+        localStorage.setItem(STORAGE_KEY_REMEMBER_LOGIN, 'true');
+        localStorage.setItem(STORAGE_KEY_REMEMBERED_ACCOUNT, input);
+      } else {
+        localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+        localStorage.removeItem(STORAGE_KEY_CURRENT_USER_PROFILE);
+        localStorage.removeItem(STORAGE_KEY_REMEMBERED_ACCOUNT);
+      }
     } catch {}
     soundEngine.playVictoryFanfare();
     return { success: true, message: `Chào mừng ${found.name} trở lại!` };
@@ -1768,13 +1801,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ? email.trim().toLowerCase()
       : `${safeAscii}_${Date.now().toString().slice(-4)}@1835.vn`;
     const finalPass = (pass && pass.trim()) ? pass.trim() : '1835VN';
+    const hashedFinalPass = await hashPassword(finalPass);
 
     const newId = `user_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
     const newUser: UserProfile = {
       id: newId,
       name: trimmedName,
       email: finalEmail,
-      password: finalPass,
+      password: hashedFinalPass,
       role: 'Thành viên Co-op 1835',
       title: 'Thợ Mỏ Co-op',
       level: 1,
@@ -1880,6 +1914,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (currentUser?.id === userId) {
         localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
         localStorage.removeItem(STORAGE_KEY_CURRENT_USER_PROFILE);
+        localStorage.removeItem(STORAGE_KEY_REMEMBERED_ACCOUNT);
         setCurrentUser(null);
       }
     } catch {}
@@ -1995,10 +2030,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     setUsers(updated);
     if (isFirebaseReady()) {
-      const targetReset = updated.find(u => {
+      const targetReset = updated.find((u) => {
         const uEmail = (u.email || '').trim().toLowerCase();
         const uName = (u.name || '').trim().toLowerCase();
-        return uEmail === normalized || uName === normalized;
+        const emailPrefix = uEmail.includes('@') ? uEmail.split('@')[0] : '';
+        return (
+          uEmail === normalized ||
+          uName === normalized ||
+          removeDiacritics(uName) === removeDiacritics(normalized) ||
+          (emailPrefix && emailPrefix === normalized)
+        );
       });
       if (targetReset) {
         updateUserInFirestore(targetReset.id, { password: hashedPass }).catch(() => {});
@@ -2017,22 +2058,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       id: `world_${Date.now()}`,
       createdAt: Date.now(),
       updatedAt: Date.now(),
-      createdBy: currentUser ? currentUser.id : 'steve',
+      createdBy: currentUserRef.current ? currentUserRef.current.id : 'steve',
     };
 
-    const updatedWorlds = [newWorld, ...worlds];
+    const updatedWorlds = [newWorld, ...worldsRef.current];
+    worldsRef.current = updatedWorlds;
     setWorlds(updatedWorlds);
-    pushToServer(users, updatedWorlds, tasks);
-    broadcastStateChange(tasks, updatedWorlds, users);
+    pushToServer(usersRef.current, updatedWorlds, tasksRef.current);
+    broadcastStateChange(tasksRef.current, updatedWorlds, usersRef.current);
     soundEngine.playUnlock();
     return newWorld;
   };
 
   const updateWorld = (id: string, updates: Partial<World>) => {
-    const updated = worlds.map((w) => (w.id === id ? { ...w, ...updates, updatedAt: Date.now() } : w));
+    const updated = worldsRef.current.map((w) => (w.id === id ? { ...w, ...updates, updatedAt: Date.now() } : w));
+    worldsRef.current = updated;
     setWorlds(updated);
-    pushToServer(users, updated, tasks);
-    broadcastStateChange(tasks, updated, users);
+    pushToServer(usersRef.current, updated, tasksRef.current);
+    broadcastStateChange(tasksRef.current, updated, usersRef.current);
   };
 
   const deleteWorld = (id: string) => {
@@ -2041,25 +2084,35 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       localStorage.setItem(STORAGE_KEY_DELETED_WORLDS, JSON.stringify(Array.from(deletedWorldIdsRef.current)));
     } catch {}
 
-    const updated = worlds.filter((w) => w.id !== id);
-    const updatedTasks = tasks.filter((t) => t.worldId !== id);
+    const removedTasks = tasksRef.current.filter((t) => t.worldId === id);
+    removedTasks.forEach((t) => deletedTaskIdsRef.current.add(t.id));
+    try {
+      localStorage.setItem(STORAGE_KEY_DELETED_TASKS, JSON.stringify(Array.from(deletedTaskIdsRef.current)));
+    } catch {}
+
+    const updated = worldsRef.current.filter((w) => w.id !== id);
+    const updatedTasks = tasksRef.current.filter((t) => t.worldId !== id);
+    worldsRef.current = updated;
+    tasksRef.current = updatedTasks;
     setWorlds(updated);
     setTasks(updatedTasks);
     if (activeWorldId === id) setActiveWorldId(null);
-    pushToServer(users, updated, updatedTasks);
-    broadcastStateChange(updatedTasks, updated, users);
+    pushToServer(usersRef.current, updated, updatedTasks);
+    broadcastStateChange(updatedTasks, updated, usersRef.current);
     soundEngine.playBreak();
   };
 
   // 3. Task Management & Cross-Assignment
   const createTask = (data: Omit<Task, 'id' | 'createdAt' | 'status' | 'orderIndex' | 'miningUpdatesCount' | 'miningLogs'>): Task => {
-    const worldTasks = tasks.filter((t) => t.worldId === data.worldId);
+    const currentTasks = tasksRef.current;
+    const currentUsersList = usersRef.current;
+    const worldTasks = currentTasks.filter((t) => t.worldId === data.worldId);
     const maxOrder = worldTasks.reduce((max, t) => Math.max(max, t.orderIndex ?? 0), -1);
 
     const assigneeIds = (data.assigneeIds && data.assigneeIds.length > 0)
       ? data.assigneeIds
       : (data.assigneeId ? [data.assigneeId] : []);
-    const primaryAssigneeId = assigneeIds[0] || data.assigneeId || (currentUser?.id || users[0]?.id || 'steve');
+    const primaryAssigneeId = assigneeIds[0] || data.assigneeId || (currentUserRef.current?.id || currentUsersList[0]?.id || 'steve');
     const reqHits = Math.max(1, data.requiredHits || 3);
     const nowTime = Date.now();
 
@@ -2079,24 +2132,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       currentHits: 0,
     };
 
-    const updatedTasks = [...tasks, newTask];
+    const updatedTasks = [...currentTasks, newTask];
+    tasksRef.current = updatedTasks;
     setTasks(updatedTasks);
-    pushToServer(users, worlds, updatedTasks);
-    broadcastStateChange(updatedTasks, worlds, users);
+    pushToServer(currentUsersList, worldsRef.current, updatedTasks);
+    broadcastStateChange(updatedTasks, worldsRef.current, currentUsersList);
     soundEngine.playHit();
     return newTask;
   };
 
   const updateTask = (id: string, updates: Partial<Task>) => {
     const nowTime = Date.now();
-    const updatedTasks = tasks.map((t) => (t.id === id ? { ...t, ...updates, updatedAt: nowTime } : t));
+    const updatedTasks = tasksRef.current.map((t) => (t.id === id ? { ...t, ...updates, updatedAt: nowTime } : t));
+    tasksRef.current = updatedTasks;
     setTasks(updatedTasks);
-    pushToServer(users, worlds, updatedTasks);
-    broadcastStateChange(updatedTasks, worlds, users);
+    pushToServer(usersRef.current, worldsRef.current, updatedTasks);
+    broadcastStateChange(updatedTasks, worldsRef.current, usersRef.current);
   };
 
   const deleteTask = (id: string) => {
-    const taskToDelete = tasks.find((t) => t.id === id);
+    const currentTasks = tasksRef.current;
+    const taskToDelete = currentTasks.find((t) => t.id === id);
     if (!taskToDelete) return;
 
     deletedTaskIdsRef.current.add(id);
@@ -2105,7 +2161,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch {}
 
     // Remove task and re-order remaining stations in the world cleanly
-    const remainingTasks = tasks.filter((t) => t.id !== id);
+    const remainingTasks = currentTasks.filter((t) => t.id !== id);
     const nowTime = Date.now();
     const worldTasks = remainingTasks
       .filter((t) => t.worldId === taskToDelete.worldId)
@@ -2115,26 +2171,28 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const nonWorldTasks = remainingTasks.filter((t) => t.worldId !== taskToDelete.worldId);
     const finalTasks = [...nonWorldTasks, ...worldTasks];
 
+    tasksRef.current = finalTasks;
     setTasks(finalTasks);
-    pushToServer(users, worlds, finalTasks);
-    broadcastStateChange(finalTasks, worlds, users);
+    pushToServer(usersRef.current, worldsRef.current, finalTasks);
+    broadcastStateChange(finalTasks, worldsRef.current, usersRef.current);
     soundEngine.playBreak();
+  };
+
+  const reorderTaskStation = (taskId: string, direction: 'up' | 'down') => {
+    const currentTasks = tasksRef.current;
+    const reordered = reorderWorldTasksPure(currentTasks, taskId, direction);
+    if (reordered === currentTasks) return;
+
+    tasksRef.current = reordered;
+    setTasks(reordered);
+    pushToServer(usersRef.current, worldsRef.current, reordered);
+    broadcastStateChange(reordered, worldsRef.current, usersRef.current);
+    soundEngine.playClick();
   };
 
   // 4. Sequential Logic & Locking
   const isStationUnlocked = useCallback((task: Task, allWorldTasks: Task[]): boolean => {
-    const sorted = [...allWorldTasks].sort((a, b) => a.orderIndex - b.orderIndex);
-    const currentIdx = sorted.findIndex((t) => t.id === task.id);
-
-    if (currentIdx <= 0) return true; // Station 0 is always unlocked
-
-    // Must have all previous stations completed
-    for (let i = 0; i < currentIdx; i++) {
-      if (sorted[i].status !== 'done') {
-        return false;
-      }
-    }
-    return true;
+    return isStationUnlockedPure(task, allWorldTasks);
   }, []);
 
   const isStationCompleted = useCallback((task: Task): boolean => {
@@ -2143,42 +2201,46 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // 5. Wooden Sign Progress Note & Task Completion
   const updateTaskProgressNote = (taskId: string, note: string) => {
-    const task = tasks.find((t) => t.id === taskId);
+    const currentTasks = tasksRef.current;
+    const task = currentTasks.find((t) => t.id === taskId);
     if (!task) return;
 
     const newStatus = task.status === 'todo' ? 'in_progress' : task.status;
     const nowTime = Date.now();
-    const updated = tasks.map((t) => {
+    const updated = currentTasks.map((t) => {
       if (t.id === taskId) {
         return {
           ...t,
           status: newStatus,
           progressNote: note,
           progressUpdatedAt: nowTime,
-          progressUpdatedBy: currentUser ? currentUser.id : t.assigneeId,
+          progressUpdatedBy: currentUserRef.current ? currentUserRef.current.id : t.assigneeId,
           updatedAt: nowTime,
         };
       }
       return t;
     });
 
+    tasksRef.current = updated;
     setTasks(updated);
-    pushToServer(users, worlds, updated);
-    broadcastStateChange(updated, worlds, users);
+    pushToServer(usersRef.current, worldsRef.current, updated);
+    broadcastStateChange(updated, worldsRef.current, usersRef.current);
     soundEngine.playClick();
   };
 
   const completeTaskStation = (taskId: string, finalNote?: string) => {
-    const task = tasks.find((t) => t.id === taskId);
+    const currentTasks = tasksRef.current;
+    const currentUsersList = usersRef.current;
+    const task = currentTasks.find((t) => t.id === taskId);
     if (!task || task.status === 'done') return;
 
-    const worldTasks = tasks.filter((t) => t.worldId === task.worldId).sort((a, b) => a.orderIndex - b.orderIndex);
+    const worldTasks = currentTasks.filter((t) => t.worldId === task.worldId).sort((a, b) => a.orderIndex - b.orderIndex);
     const currentIdx = worldTasks.findIndex((t) => t.id === taskId);
     const req = Math.max(1, task.requiredHits || 3);
     const nowTime = Date.now();
 
     // Mark task done
-    const updatedTasks = tasks.map((t) => {
+    const updatedTasks = currentTasks.map((t) => {
       if (t.id === taskId) {
         return {
           ...t,
@@ -2186,7 +2248,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           currentHits: req,
           requiredHits: req,
           completedAt: nowTime,
-          completedBy: currentUser ? currentUser.id : t.assigneeId,
+          completedBy: currentUserRef.current ? currentUserRef.current.id : t.assigneeId,
           progressNote: finalNote !== undefined ? finalNote : t.progressNote,
           miningUpdatesCount: req,
           updatedAt: nowTime,
@@ -2200,13 +2262,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       ? task.assigneeIds
       : [task.assigneeId];
 
-    const updatedUsers = users.map((u) => {
+    const updatedUsers = currentUsersList.map((u) => {
       if (targetUserIds.includes(u.id)) {
-        const nextXp = u.totalXp + task.xpValue;
-        const nextLevel = Math.floor(nextXp / 300) + 1;
+        const nextXp = (u.totalXp || 0) + (task.xpValue || 0);
+        const nextLevel = calculateLevelFromXp(nextXp);
         return {
           ...u,
-          tasksMined: u.tasksMined + 1,
+          tasksMined: (u.tasksMined || 0) + 1,
           totalXp: nextXp,
           level: nextLevel,
         };
@@ -2214,12 +2276,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return u;
     });
 
+    tasksRef.current = updatedTasks;
+    usersRef.current = updatedUsers;
     setTasks(updatedTasks);
     setUsers(updatedUsers);
-    pushToServer(updatedUsers, worlds, updatedTasks);
+
+    // Đồng bộ currentUser ngay lập tức nếu người dùng hiện tại nằm trong danh sách được cộng XP
+    if (currentUserRef.current && targetUserIds.includes(currentUserRef.current.id)) {
+      const refreshedMe = updatedUsers.find((u) => u.id === currentUserRef.current?.id);
+      if (refreshedMe) {
+        currentUserRef.current = refreshedMe;
+        setCurrentUser(refreshedMe);
+        try {
+          localStorage.setItem(STORAGE_KEY_CURRENT_USER_PROFILE, JSON.stringify(refreshedMe));
+        } catch {}
+      }
+    }
+
+    pushToServer(updatedUsers, worldsRef.current, updatedTasks);
 
     // 1. Popup congratulations for station finisher
-    const finisher = users.find((u) => u.id === task.assigneeId) || currentUser || users[0];
+    const finisher = currentUsersList.find((u) => u.id === task.assigneeId) || currentUserRef.current || currentUsersList[0];
     const congratsNotif: NotificationItem = {
       id: `notif_congrats_${Date.now()}`,
       type: 'congratulations',
@@ -2302,11 +2379,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const undoTaskStation = (taskId: string) => {
-    const task = tasks.find((t) => t.id === taskId);
+    const currentTasks = tasksRef.current;
+    const currentUsersList = usersRef.current;
+    const task = currentTasks.find((t) => t.id === taskId);
     if (!task) return;
 
+    const wasDone = task.status === 'done';
     const nowTime = Date.now();
-    const updated = tasks.map((t) => {
+    const updated = currentTasks.map((t) => {
       if (t.id === taskId) {
         return {
           ...t,
@@ -2321,15 +2401,51 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return t;
     });
 
+    let updatedUsers = currentUsersList;
+    if (wasDone) {
+      const targetUserIds = (Array.isArray(task.assigneeIds) && task.assigneeIds.length > 0)
+        ? task.assigneeIds
+        : [task.assigneeId];
+
+      updatedUsers = currentUsersList.map((u) => {
+        if (targetUserIds.includes(u.id)) {
+          const nextXp = Math.max(0, (u.totalXp || 0) - (task.xpValue || 0));
+          const nextLevel = calculateLevelFromXp(nextXp);
+          return {
+            ...u,
+            tasksMined: Math.max(0, (u.tasksMined || 0) - 1),
+            totalXp: nextXp,
+            level: nextLevel,
+          };
+        }
+        return u;
+      });
+      usersRef.current = updatedUsers;
+      setUsers(updatedUsers);
+
+      if (currentUserRef.current && targetUserIds.includes(currentUserRef.current.id)) {
+        const refreshedMe = updatedUsers.find((u) => u.id === currentUserRef.current?.id);
+        if (refreshedMe) {
+          currentUserRef.current = refreshedMe;
+          setCurrentUser(refreshedMe);
+          try {
+            localStorage.setItem(STORAGE_KEY_CURRENT_USER_PROFILE, JSON.stringify(refreshedMe));
+          } catch {}
+        }
+      }
+    }
+
+    tasksRef.current = updated;
     setTasks(updated);
-    pushToServer(users, worlds, updated);
-    broadcastStateChange(updated, worlds, users);
+    pushToServer(updatedUsers, worldsRef.current, updated);
+    broadcastStateChange(updated, worldsRef.current, updatedUsers);
     soundEngine.playClick();
   };
 
   // Mining by Hits / Progress
   const mineTaskHit = (taskId: string, hitsToAdd: number = 1) => {
-    const task = tasks.find((t) => t.id === taskId);
+    const currentTasks = tasksRef.current;
+    const task = currentTasks.find((t) => t.id === taskId);
     if (!task) return;
 
     const req = Math.max(1, task.requiredHits || 3);
@@ -2340,7 +2456,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (newHits >= req) {
       completeTaskStation(taskId);
     } else {
-      const updated = tasks.map((t) => {
+      const updated = currentTasks.map((t) => {
         if (t.id === taskId) {
           return {
             ...t,
@@ -2353,15 +2469,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         }
         return t;
       });
+      tasksRef.current = updated;
       setTasks(updated);
-      pushToServer(users, worlds, updated);
-      broadcastStateChange(updated, worlds, users);
+      pushToServer(usersRef.current, worldsRef.current, updated);
+      broadcastStateChange(updated, worldsRef.current, usersRef.current);
       soundEngine.playHit();
     }
   };
 
   const setTaskMiningProgress = (taskId: string, currentHits: number, requiredHits?: number) => {
-    const task = tasks.find((t) => t.id === taskId);
+    const currentTasks = tasksRef.current;
+    const task = currentTasks.find((t) => t.id === taskId);
     if (!task) return;
 
     const req = Math.max(1, requiredHits !== undefined ? requiredHits : (task.requiredHits || 3));
@@ -2372,7 +2490,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       completeTaskStation(taskId);
     } else {
       const newStatus: TaskStatus = newHits === 0 ? 'todo' : newHits >= req ? 'done' : 'in_progress';
-      const updated = tasks.map((t) => {
+      const updated = currentTasks.map((t) => {
         if (t.id === taskId) {
           return {
             ...t,
@@ -2380,15 +2498,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
             currentHits: newHits,
             status: newStatus,
             completedAt: newStatus === 'done' ? (t.completedAt || nowTime) : undefined,
-            completedBy: newStatus === 'done' ? (t.completedBy || (currentUser ? currentUser.id : t.assigneeId)) : undefined,
+            completedBy: newStatus === 'done' ? (t.completedBy || (currentUserRef.current ? currentUserRef.current.id : t.assigneeId)) : undefined,
             updatedAt: nowTime,
           };
         }
         return t;
       });
+      tasksRef.current = updated;
       setTasks(updated);
-      pushToServer(users, worlds, updated);
-      broadcastStateChange(updated, worlds, users);
+      pushToServer(usersRef.current, worldsRef.current, updated);
+      broadcastStateChange(updated, worldsRef.current, usersRef.current);
       soundEngine.playHit();
     }
   };
@@ -2414,7 +2533,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const resetToDemoData = () => {
     setUsers(DEFAULT_USERS);
-    setCurrentUser(DEFAULT_USERS[0]);
+    setCurrentUser(DEFAULT_USERS[0] || null);
     setWorlds(INITIAL_WORLDS);
     setTasks(INITIAL_TASKS);
     setNotifications([]);
@@ -2558,9 +2677,19 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         timestamp: Date.now(),
       });
 
-      // 3. Lưu trữ lâu dài lên Cloud Firestore
+      // 3. Lưu trữ lâu dài lên Cloud Firestore (nếu có ảnh thì thử tải lên Firebase Storage trước, fallback base64)
       try {
-        await sendChatMessageToFirestore(newMsg);
+        let finalMsg = newMsg;
+        if (newMsg.imageUrl && newMsg.imageUrl.startsWith('data:image/')) {
+          const uploadedUrl = await uploadChatImageToStorage(newMsg.imageUrl, currentUser.id);
+          if (uploadedUrl && uploadedUrl !== newMsg.imageUrl) {
+            finalMsg = { ...newMsg, imageUrl: uploadedUrl };
+            setChatMessages((prev) =>
+              prev.map((m) => (m.id === newMsg.id ? { ...m, imageUrl: uploadedUrl } : m))
+            );
+          }
+        }
+        await sendChatMessageToFirestore(finalMsg);
       } catch (err) {
         console.warn('[Chat] Lỗi sync Firebase:', err);
       }
@@ -2702,7 +2831,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         serverPing,
         onlineMembers,
         toggleOnlineMode,
-        syncNow: () => fetchServerState(true),
+        syncNow,
 
         // Firebase Cloud Integration
         isFirebaseConnected,
@@ -2745,6 +2874,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         createTask,
         updateTask,
         deleteTask,
+        reorderTaskStation,
 
         updateTaskProgressNote,
         completeTaskStation,

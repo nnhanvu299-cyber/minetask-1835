@@ -39,6 +39,22 @@ export interface MiningLogEntry {
   authorName: string;
 }
 
+export interface TaskSubtask {
+  id: string;
+  title: string;
+  done: boolean;
+  doneBy?: UserId;
+  doneAt?: number;
+}
+
+export interface TaskActivityEntry {
+  id: string;
+  userId: UserId;
+  userName: string;
+  action: string;
+  timestamp: number;
+}
+
 export interface Task {
   id: string;
   worldId: string;
@@ -64,6 +80,8 @@ export interface Task {
   durationDays?: number; // Số lượng ngày thực hiện
   requiredHits?: number; // Tổng số lần cần đào để hoàn thành (mặc định 3 hoặc tự chọn)
   currentHits?: number; // Số lần đã đào hiện tại
+  subtasks?: TaskSubtask[]; // Checklist đầu việc con gắn với tiến độ đào
+  activityLog?: TaskActivityEntry[]; // Lịch sử hoạt động của trạm
   updatedAt?: number; // Timestamp chỉnh sửa gần nhất để đồng bộ cloud chính xác
 }
 

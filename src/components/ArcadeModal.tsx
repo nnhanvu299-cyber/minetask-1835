@@ -16,6 +16,8 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({ isOpen, onClose }) => 
     const saved = localStorage.getItem('minetask_1835_arcade_highscore');
     return saved ? parseInt(saved, 10) : 0;
   });
+  const highScoreRef = useRef<number>(highScore);
+  highScoreRef.current = highScore;
 
   // Game internal state ref so requestAnimationFrame always reads latest values
   const gameRef = useRef({
@@ -295,7 +297,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({ isOpen, onClose }) => 
         ctx.fillStyle = '#FAF2DC';
         ctx.fillText(`Điểm trận này: ${g.score}`, canvasWidth / 2, 195);
         ctx.fillStyle = '#facc15';
-        ctx.fillText(`Kỷ lục tốt nhất: ${Math.max(g.score, highScore)}`, canvasWidth / 2, 220);
+        ctx.fillText(`Kỷ lục tốt nhất: ${Math.max(g.score, highScoreRef.current)}`, canvasWidth / 2, 220);
 
         ctx.fillStyle = '#F37022';
         ctx.font = 'bold 13px Montserrat, sans-serif';
@@ -307,7 +309,7 @@ export const ArcadeModal: React.FC<ArcadeModalProps> = ({ isOpen, onClose }) => 
 
     animId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(animId);
-  }, [isOpen, highScore]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

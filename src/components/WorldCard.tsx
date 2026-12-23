@@ -137,10 +137,11 @@ export const WorldCard: React.FC<WorldCardProps> = memo(({ world, onSelect, onOp
             {assignedUserIds.length > 0 ? (
               <>
                 {assignedUserIds.slice(0, 4).map((uid) => {
-                  const userName = users.find((u) => u.id === uid)?.name || uid;
+                  const user = users.find((u) => u.id === uid);
+                  const userName = user?.name || uid;
                   return (
                     <div key={uid} title={`Phân công: ${userName}`} className="shrink-0">
-                      <PixelAvatar userId={uid} size={24} showBorder={true} />
+                      <PixelAvatar userId={uid} avatarKey={user?.avatarKey} size={24} showBorder={true} />
                     </div>
                   );
                 })}
