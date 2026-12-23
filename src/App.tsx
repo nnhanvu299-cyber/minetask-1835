@@ -74,9 +74,26 @@ const MainContent: React.FC = () => {
     }
   }, [activeChatToast, dismissChatToast]);
 
-  // Silent Auto-Update (no OS notifications, no sound, no banner, loop-safe)
+  // Update notification banner + loop-safe updater
   const CURRENT_BUILD_VERSION = typeof __APP_BUILD_VERSION__ === 'number' ? __APP_BUILD_VERSION__ : 0;
   const isSilentUpdatingRef = useRef<boolean>(false);
+  const [pendingUpdate, setPendingUpdate] = useState<{ version: number; note?: string } | null>(null);
+  const [justUpdatedBanner, setJustUpdatedBanner] = useState<boolean>(false);
+
+  // Detect post-update reload (?v_sync=) to show brief confirmation toast and clean URL
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('v_sync')) {
+        url.searchParams.delete('v_sync');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+        setJustUpdatedBanner(true);
+        const timer = setTimeout(() => setJustUpdatedBanner(false), 5000);
+        return () => clearTimeout(timer);
+      }
+    } catch {}
+  }, []);
 
   // Check if incoming version is truly newer than the currently running JS bundle
   const isNewerVersion = useCallback((incomingVersion: number | undefined | null): boolean => {
@@ -197,13 +214,17 @@ const MainContent: React.FC = () => {
     }
   }, []);
 
-  // Real-time Firebase Cloud Version Listener (Silent auto-load)
+  // Real-time Firebase Cloud Version Listener (Shows update banner cleanly)
   useEffect(() => {
     const unsub = subscribeToAppVersion((data) => {
       if (data && data.version) {
         const cloudVersion = Number(data.version);
         if (isNewerVersion(cloudVersion)) {
-          applySilentUpdate(cloudVersion);
+          setPendingUpdate((prev) =>
+            prev && prev.version >= cloudVersion
+              ? prev
+              : { version: cloudVersion, note: data.note }
+          );
         }
       }
     });
@@ -211,9 +232,9 @@ const MainContent: React.FC = () => {
     return () => {
       if (unsub) unsub();
     };
-  }, [isNewerVersion, applySilentUpdate]);
+  }, [isNewerVersion]);
 
-  // Polling version.json as automatic silent background checker
+  // Polling version.json as automatic background checker
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -231,7 +252,11 @@ const MainContent: React.FC = () => {
           if (data && data.version) {
             const serverVersion = Number(data.version);
             if (isNewerVersion(serverVersion)) {
-              applySilentUpdate(serverVersion);
+              setPendingUpdate((prev) =>
+                prev && prev.version >= serverVersion
+                  ? prev
+                  : { version: serverVersion, note: data.note }
+              );
             }
           }
         }
@@ -260,7 +285,7 @@ const MainContent: React.FC = () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [isNewerVersion, applySilentUpdate]);
+  }, [isNewerVersion]);
 
   // Automatic Daily Task Notification (Yêu cầu 4: Nhắc việc hàng ngày - bạn đang trong task nào & hạn chót)
   useEffect(() => {
@@ -425,6 +450,55 @@ const MainContent: React.FC = () => {
 
         {/* Real-time 8-bit Notification Toast */}
         <NotificationToast />
+
+        {/* Update Available Banner */}
+        {pendingUpdate && (
+          <div className="bg-gradient-to-r from-[#F37022] via-[#ED1B24] to-[#0072CE] text-white border-b-3 border-[#2D1A11] px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 z-40 shadow-md animate-fadeIn">
+            <div className="flex items-center gap-2 min-w-0 flex-1 text-xs">
+              <RefreshCw size={15} className="shrink-0 animate-spin" />
+              <div className="min-w-0">
+                <strong className="uppercase tracking-wide mr-1.5">🚀 Đã có bản cập nhật mới 1835!</strong>
+                {pendingUpdate.note && (
+                  <span className="text-white/95 hidden sm:inline">{pendingUpdate.note}</span>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => applySilentUpdate(pendingUpdate.version)}
+                className="mc-btn bg-[#FAF2DC] text-[#2D1A11] border-2 border-[#2D1A11] px-3 py-1 text-[11px] font-bold hover:bg-white cursor-pointer flex items-center gap-1 shadow-[2px_2px_0px_#2D1A11]"
+              >
+                <RefreshCw size={12} />
+                <span>CẬP NHẬT NGAY</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingUpdate(null)}
+                className="w-7 h-7 flex items-center justify-center bg-black/25 hover:bg-black/40 text-white rounded cursor-pointer"
+                title="Để sau"
+                aria-label="Đóng thông báo cập nhật"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Post-Update Confirmation Toast */}
+        {justUpdatedBanner && (
+          <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[99999] bg-[#16a34a] text-white border-3 border-[#2D1A11] shadow-[4px_4px_0px_#2D1A11] px-4 py-2 text-xs font-bold flex items-center gap-2 animate-fadeIn">
+            <span>✅ Đã cập nhật MineTask 1835s lên phiên bản mới nhất!</span>
+            <button
+              type="button"
+              onClick={() => setJustUpdatedBanner(false)}
+              className="ml-1 hover:opacity-80 cursor-pointer"
+              aria-label="Đóng"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         {/* Realtime In-App Chat Toast */}
         {activeChatToast && !isChatOpen && (
